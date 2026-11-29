@@ -9,13 +9,16 @@
 #include <allegro5/allegro_image.h>
 #include <allegro5/allegro_primitives.h>
 #include <allegro5/allegro_font.h>
+#include <allegro5/allegro_audio.h>
+#include <allegro5/allegro_acodec.h>
 
 // Telas do jogo (Máquina de estados - E6)
 typedef enum TelaJogo {
     TELA_MENU = 0,
     TELA_RECORDES = 1,
     TELA_JOGO = 2,
-    TELA_VITORIA_FINAL = 3
+    TELA_VITORIA_FINAL = 3,
+    TELA_CONFIGURACOES = 4
 } TelaJogo;
 
 #define TOTAL_SLOTS 13 // posições da contralança (distância 1 a 13 a partir do mastro)
@@ -95,6 +98,7 @@ int quadroElevador = 0;          // quadro atual do spritesheet do elevador (0 a
 int contadorTicksElevador = 0;   // conta os ticks até trocar de quadro
 int contadorTicksParado = 0;     // conta os ticks com a carga parada lá em cima
 int contadorTicksAmeaca = 0;     // conta os ticks da montagem (usado no balanço da grua)
+int ticksProximoRangido = 120;   // ticks até o próximo rangido da montagem
 
 // Verificação depois do Confirmar (tremor ou equilíbrio)
 #define TICKS_TREMOR 90               // 1,5 s tremendo antes de cair
@@ -102,6 +106,7 @@ float inclinacaoBase = 0.0f;          // inclinação "média" enquanto a grua t
 float amplitudeTremor = 0.0f;         // força máxima do tremor (em graus)
 int direcaoQueda = 0;                 // +1 cai para a direita, -1 para a esquerda, 0 equilíbrio
 int contadorTicksVerificacao = 0;     // ticks desde o Confirmar
+bool jaBateuNoChao = false;            // true depois do 1º toque da grua no chão (para tocar a batida uma vez só)
 
 double inicioFase = 0.0;         // momento em que a fase começou (al_get_time, em segundos)
 double tempoRestante = 0.0;      // segundos que faltam para o tempo acabar
@@ -130,6 +135,232 @@ Fases fases[5] = {
 };
 
 int faseAtual = 0; // índice da fase em jogo (0 = primeira fase)
+
+// ==================== SONS ====================
+// Efeitos curtos ficam inteiros na memória (ALLEGRO_SAMPLE, poucos KB cada).
+// A música é tocada aos pedaços (ALLEGRO_AUDIO_STREAM) para não ocupar memória.
+typedef struct Som {
+    ALLEGRO_SAMPLE* sample;   // arquivo carregado (NULL se não existir: o jogo segue sem esse som)
+    ALLEGRO_SAMPLE_ID id;     // "etiqueta" do som tocando, usada para parar
+    bool tocando;
+    bool repetir;             // true = toca em loop até mandar parar
+    float volume;             // de 0.0 a 1.0
+} Som;
+
+Som somEquilibrando, somTremor, somQueda, somImpacto, somElevador, somVitoria, somDerrota;
+Som somTique, somTaque;           // relógio do cronômetro
+int ultimoMeioSegundoRelogio = -1; // último "meio segundo" em que o relógio tocou
+bool vezDoTique = true;            // alterna tique e taque
+Som somRangidos[3];               // 3 variações de rangido para a montagem (sorteadas)
+// Música em 3 camadas com o mesmo tamanho e andamento, tocando juntas e sincronizadas.
+// O jogo só muda o volume de cada uma: 0 = base (sempre), 1 = tensão, 2 = urgência.
+#define TOTAL_CAMADAS 3
+ALLEGRO_AUDIO_STREAM* camadasMusica[TOTAL_CAMADAS] = { NULL, NULL, NULL };
+float volumeCamada[TOTAL_CAMADAS] = { 1.0f, 0.0f, 0.0f }; // muda aos poucos, sem pulos
+float reforcoCamada[TOTAL_CAMADAS] = { 1.0f, 1.4f, 1.6f }; // camadas de ação ficam na frente (medido: não distorce)
+float velocidadeMusica = 1.0f;                             // acelera um pouco quando o tempo está acabando
+float volumeRodada = 1.0f;        // 1 = tocando; vai a 0 quando a rodada acaba (para pausar sem corte seco)
+bool musicaPausada = false;
+bool musicaMutada = false;
+int nivelVolumeMusica = 5;        // de 0 a 10 (mostrado como 0% a 100%)
+int nivelVolumeEfeitos = 10;      // de 0 a 10 (100% = volume original de cada efeito)
+
+// Garante que um nível de volume fique entre 0 e 10
+int limitar_nivel(int nivel) {
+    if (nivel < 0) {
+        return 0;
+    }
+    if (nivel > 10) {
+        return 10;
+    }
+    return nivel;
+}
+
+// Volume final de um efeito: o volume dele multiplicado pelo ajuste da tela de configurações
+float volume_do_efeito(Som* som) {
+    return som->volume * (nivelVolumeEfeitos / 10.0f);
+}
+
+// Aplica em cada camada: volume escolhido na configuração x volume atual da camada
+void aplicar_volume_musica() {
+    float volumeGeral = nivelVolumeMusica * 0.10f; // 50% = 0.5
+    if (musicaMutada) {
+        volumeGeral = 0.0f;
+    }
+    for (int i = 0; i < TOTAL_CAMADAS; i++) {
+        if (camadasMusica[i]) {
+            al_set_audio_stream_gain(camadasMusica[i], volumeGeral * volumeCamada[i] * reforcoCamada[i] * volumeRodada);
+        }
+    }
+}
+
+// Mantém um valor entre 0 e 1
+float limitar_0_1(float valor) {
+    if (valor < 0.0f) {
+        return 0.0f;
+    }
+    if (valor > 1.0f) {
+        return 1.0f;
+    }
+    return valor;
+}
+
+// Liga ou pausa as 3 camadas juntas (ao voltar, começam do início para continuarem sincronizadas)
+void tocar_ou_pausar_camadas(bool tocar) {
+    for (int i = 0; i < TOTAL_CAMADAS; i++) {
+        if (camadasMusica[i]) {
+            if (tocar) {
+                al_seek_audio_stream_secs(camadasMusica[i], 0.0);
+            }
+            al_set_audio_stream_playing(camadasMusica[i], tocar);
+        }
+    }
+    musicaPausada = !tocar;
+}
+
+// Chamada a cada frame: a música fica mais tensa conforme o tempo da fase acaba
+// e pausa quando a rodada termina (Confirmar ou tempo esgotado)
+void atualizar_musica() {
+    // 1) Pausa: durante as animações do resultado e na tela de resultado a música fica em silêncio
+    bool rodadaAcabou = (telaAtual == TELA_JOGO && estadoFase != FASE_MONTANDO);
+    if (rodadaAcabou) {
+        volumeRodada += (0.0f - volumeRodada) * 0.15f;   // some em ~0,3 s
+        if (!musicaPausada && volumeRodada < 0.01f) {
+            volumeRodada = 0.0f;
+            tocar_ou_pausar_camadas(false);
+        }
+    }
+    else {
+        if (musicaPausada) {
+            tocar_ou_pausar_camadas(true);                // nova rodada: recomeça do início
+        }
+        volumeRodada += (1.0f - volumeRodada) * 0.05f;   // volta em ~1 s
+    }
+
+    // 2) Tensão: 0 = calma, 1 = tempo quase zerando
+    float tensao = 0.0f;
+    if (telaAtual == TELA_JOGO && cronometroAtivo) {
+        float proporcao = (float)(tempoRestante / fases[faseAtual].tempoLimite); // 1 = início, 0 = acabou
+        if (proporcao < 0.6f) {
+            tensao = (0.6f - proporcao) / 0.5f;          // começa com 60% do tempo, chega a 1 com 10%
+        }
+    }
+
+    float alvo[TOTAL_CAMADAS];
+    alvo[1] = limitar_0_1(tensao * 2.0f);            // tensão: entra entre 60% e 35% do tempo
+    alvo[2] = limitar_0_1((tensao - 0.5f) * 2.0f);   // urgência: entra entre 35% e 10% do tempo
+    alvo[0] = 1.0f - 0.45f * alvo[2];                // base: abaixa quando a urgência entra (ação na frente)
+
+    // Chega no alvo aos poucos (2% por frame), para não dar pulos de volume
+    for (int i = 0; i < TOTAL_CAMADAS; i++) {
+        volumeCamada[i] += (alvo[i] - volumeCamada[i]) * 0.02f;
+    }
+    float alvoVelocidade = 1.0f + 0.12f * alvo[2];   // até 12% mais rápida no fim
+    velocidadeMusica += (alvoVelocidade - velocidadeMusica) * 0.02f;
+
+    for (int i = 0; i < TOTAL_CAMADAS; i++) {
+        if (camadasMusica[i]) {
+            al_set_audio_stream_speed(camadasMusica[i], velocidadeMusica); // mesma velocidade: continuam juntas
+        }
+    }
+    aplicar_volume_musica();
+}
+
+// passo: -1 abaixa, +1 aumenta (10% por vez)
+void mudar_volume_musica(int passo) {
+    nivelVolumeMusica = limitar_nivel(nivelVolumeMusica + passo);
+    aplicar_volume_musica();
+}
+
+void carregar_som(Som* som, const char* caminho, float volume, bool repetir) {
+    som->sample = al_load_sample(caminho);
+    som->tocando = false;
+    som->repetir = repetir;
+    som->volume = volume;
+    if (!som->sample) {
+        printf("Aviso: som nao encontrado (%s), o jogo segue sem ele.\n", caminho);
+    }
+}
+
+void tocar_som_uma_vez(Som* som) {
+    if (som->sample) {
+        al_play_sample(som->sample, volume_do_efeito(som), 0.0f, 1.0f, ALLEGRO_PLAYMODE_ONCE, NULL);
+    }
+}
+
+// Tique-taque do cronômetro: nos últimos 10 s toca a cada segundo;
+// nos últimos 5 s toca a cada meio segundo e mais alto
+void tocar_relogio(double tempo) {
+    if (tempo > 10.0 || tempo <= 0.0) {
+        return;
+    }
+    int meioSegundo = (int)(tempo * 2.0); // conta o tempo em "meios segundos"
+    if (meioSegundo == ultimoMeioSegundoRelogio) {
+        return;                           // ainda no mesmo meio segundo: já tocou
+    }
+    ultimoMeioSegundoRelogio = meioSegundo;
+
+    bool segundoInteiro = (meioSegundo % 2 == 0);
+    bool finalApertado = (tempo <= 5.0);
+    if (!segundoInteiro && !finalApertado) {
+        return;                           // antes dos 5 s finais, só nos segundos inteiros
+    }
+
+    Som* som = vezDoTique ? &somTique : &somTaque;
+    vezDoTique = !vezDoTique;
+    if (som->sample) {
+        float volume = volume_do_efeito(som) * (finalApertado ? 1.0f : 0.8f);
+        al_play_sample(som->sample, volume, 0.0f, 1.0f, ALLEGRO_PLAYMODE_ONCE, NULL);
+    }
+}
+
+// Liga o som quando a animação começa e desliga quando ela termina
+void liga_desliga_som(Som* som, bool deveTocar) {
+    if (!som->sample) {
+        return;
+    }
+    if (deveTocar && !som->tocando) {
+        ALLEGRO_PLAYMODE modo = som->repetir ? ALLEGRO_PLAYMODE_LOOP : ALLEGRO_PLAYMODE_ONCE;
+        if (al_play_sample(som->sample, volume_do_efeito(som), 0.0f, 1.0f, modo, &som->id)) {
+            som->tocando = true;
+        }
+    }
+    else if (!deveTocar && som->tocando) {
+        al_stop_sample(&som->id);
+        som->tocando = false;
+    }
+}
+
+// Toca uma das 3 variações de rangido, com volume e velocidade sorteados (nunca soa igual)
+void tocar_rangido_aleatorio() {
+    Som* rangido = &somRangidos[rand() % 3];
+    if (!rangido->sample) {
+        return;
+    }
+    float variacaoVolume = 0.6f + (rand() % 41) / 100.0f;      // de 60% a 100%
+    float variacaoVelocidade = 0.9f + (rand() % 21) / 100.0f;  // de 0,9x a 1,1x (mais grave ou mais agudo)
+    if (al_play_sample(rangido->sample, volume_do_efeito(rangido) * variacaoVolume, 0.0f,
+        variacaoVelocidade, ALLEGRO_PLAYMODE_ONCE, &rangido->id)) {
+        rangido->tocando = true;
+    }
+}
+
+// Chamada a cada frame: cada som de animação toca enquanto a sua animação estiver acontecendo
+void atualizar_sons() {
+    bool emJogo = (telaAtual == TELA_JOGO);
+    bool elevadorSubindo = (estadoFase == FASE_VERIFICANDO || estadoFase == FASE_EQUILIBRANDO) && quadroElevador < 14;
+
+    // Rangidos da montagem são curtos; se a montagem acabar no meio de um, ele para
+    if (!(emJogo && estadoFase == FASE_MONTANDO)) {
+        for (int k = 0; k < 3; k++) {
+            liga_desliga_som(&somRangidos[k], false);
+        }
+    }
+    liga_desliga_som(&somEquilibrando, emJogo && estadoFase == FASE_VERIFICANDO && direcaoQueda == 0);
+    liga_desliga_som(&somTremor,       emJogo && estadoFase == FASE_VERIFICANDO && direcaoQueda != 0);
+    liga_desliga_som(&somQueda,        emJogo && estadoFase == FASE_TOMBANDO && !jaBateuNoChao); // para quando bate no chão
+    liga_desliga_som(&somElevador,     emJogo && elevadorSubindo);
+}
 
 // Função auxiliar para verificar clique do mouse dentro de um retângulo
 bool ponto_no_retangulo(float px, float py, float x1, float y1, float x2, float y2) {
@@ -176,6 +407,81 @@ void desenhar_texto_escalado(ALLEGRO_FONT* fonte, ALLEGRO_COLOR cor, float x, fl
 
     al_identity_transform(&transform);
     al_use_transform(&transform);
+}
+
+// Desenha um botão retangular com borda branca e texto centralizado
+void desenhar_botao(ALLEGRO_FONT* fonte, float x1, float y1, float x2, float y2,
+    ALLEGRO_COLOR cor, float escala, const char* texto) {
+    al_draw_filled_rectangle(x1, y1, x2, y2, cor);
+    al_draw_rectangle(x1, y1, x2, y2, al_map_rgb(255, 255, 255), 3);
+    float alturaTexto = 8 * escala; // a fonte nativa tem 8 px de altura
+    desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), (x1 + x2) / 2, (y1 + y2) / 2 - alturaTexto / 2,
+        escala, ALLEGRO_ALIGN_CENTRE, texto);
+}
+
+// Uma linha de volume: nome à esquerda e [-] 50% [+] à direita
+void desenhar_linha_volume(ALLEGRO_FONT* fonte, float y, const char* nome, int nivel) {
+    ALLEGRO_COLOR vinho = al_map_rgb(114, 47, 55);
+    desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 460, y + 22, 2.6f, ALLEGRO_ALIGN_LEFT, nome);
+
+    char txtNivel[16];
+    snprintf(txtNivel, sizeof(txtNivel), "%d%%", nivel * 10);
+    desenhar_botao(fonte, 1060, y, 1140, y + 70, vinho, 3.5f, "-");
+    desenhar_botao(fonte, 1150, y, 1350, y + 70, al_map_rgb(15, 20, 28), 3.0f, txtNivel);
+    desenhar_botao(fonte, 1360, y, 1440, y + 70, vinho, 3.5f, "+");
+}
+
+// Tela de configurações de áudio (aberta pelo botão CONFIGURACOES do menu)
+void desenhar_tela_configuracoes(ALLEGRO_FONT* fonte, ALLEGRO_BITMAP* cenario) {
+    if (cenario) {
+        al_draw_scaled_bitmap(cenario, 0, 0, 320, 180, 0, 0, 1920, 1080, 0); // pixel art ampliada 6x
+    }
+    al_draw_filled_rectangle(400, 180, 1520, 820, al_map_rgba(15, 20, 28, 235));
+    al_draw_rectangle(400, 180, 1520, 820, al_map_rgb(255, 255, 255), 4);
+
+    desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 960, 220, 4.0f, ALLEGRO_ALIGN_CENTRE, "CONFIGURACOES DE AUDIO");
+
+    // Linha 1: música ligada ou desligada
+    desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 460, 322, 2.6f, ALLEGRO_ALIGN_LEFT, "MUSICA DE FUNDO");
+    if (musicaMutada) {
+        desenhar_botao(fonte, 1060, 300, 1440, 370, al_map_rgb(90, 90, 90), 2.8f, "DESLIGADA");
+    }
+    else {
+        desenhar_botao(fonte, 1060, 300, 1440, 370, al_map_rgb(45, 160, 70), 2.8f, "LIGADA");
+    }
+
+    // Linhas 2 e 3: volumes
+    desenhar_linha_volume(fonte, 410, "VOLUME DA MUSICA", nivelVolumeMusica);
+    desenhar_linha_volume(fonte, 520, "VOLUME DOS EFEITOS", nivelVolumeEfeitos);
+
+    desenhar_texto_escalado(fonte, al_map_rgb(180, 210, 240), 960, 620, 1.6f, ALLEGRO_ALIGN_CENTRE,
+        "Atalhos durante o jogo: [M] liga/desliga a musica  |  [-] e [+] volume da musica");
+
+    desenhar_botao(fonte, 760, 680, 1160, 760, al_map_rgb(114, 47, 55), 3.0f, "VOLTAR AO MENU");
+}
+
+void clicar_tela_configuracoes(float mx, float my) {
+    if (ponto_no_retangulo(mx, my, 1060, 300, 1440, 370)) {        // liga/desliga música
+        musicaMutada = !musicaMutada;
+        aplicar_volume_musica();
+    }
+    else if (ponto_no_retangulo(mx, my, 1060, 410, 1140, 480)) {   // música -
+        mudar_volume_musica(-1);
+    }
+    else if (ponto_no_retangulo(mx, my, 1360, 410, 1440, 480)) {   // música +
+        mudar_volume_musica(1);
+    }
+    else if (ponto_no_retangulo(mx, my, 1060, 520, 1140, 590)) {   // efeitos -
+        nivelVolumeEfeitos = limitar_nivel(nivelVolumeEfeitos - 1);
+        tocar_som_uma_vez(&somImpacto); // exemplo para ouvir o novo volume
+    }
+    else if (ponto_no_retangulo(mx, my, 1360, 520, 1440, 590)) {   // efeitos +
+        nivelVolumeEfeitos = limitar_nivel(nivelVolumeEfeitos + 1);
+        tocar_som_uma_vez(&somImpacto);
+    }
+    else if (ponto_no_retangulo(mx, my, 760, 680, 1160, 760)) {    // voltar
+        telaAtual = TELA_MENU;
+    }
 }
 
 // Lê o recorde salvo em arquivo de texto (RF11)
@@ -315,6 +621,8 @@ void carregar_fase(int indice, Pesos pesos[], int totalPesos, Coordenadas slots[
     contadorTicksElevador = 0;
     contadorTicksParado = 0;
     contadorTicksAmeaca = 0;
+    ticksProximoRangido = 90 + rand() % 120; // primeiro rangido entre 1,5 e 3,5 s
+    ultimoMeioSegundoRelogio = -1;
 
     inicioFase = al_get_time();
     tempoRestante = fases[faseAtual].tempoLimite;
@@ -373,6 +681,7 @@ void iniciar_verificacao(int direcao) {
     inclinacaoBase = anguloGrua; // começa da inclinação da ameaça
     velocidadeAngularGrua = 0.0f;
     contadorTicksVerificacao = 0;
+    jaBateuNoChao = false;
 
     quadroElevador = 0;
     contadorTicksElevador = 0;
@@ -458,6 +767,10 @@ int main() {
         al_destroy_timer(timer);
         return -1;
     }
+
+    // O jogo já abre em tela cheia (o F11 alterna entre tela cheia e janela)
+    al_toggle_display_flag(display, ALLEGRO_FULLSCREEN_WINDOW, true);
+    estaTelaCheia = true;
 
     ALLEGRO_FONT* fonte = al_create_builtin_font();
     if (!fonte) {
@@ -592,6 +905,46 @@ int main() {
 
     srand((unsigned int)time(NULL)); // sorteio diferente a cada vez que o jogo abre (tremor)
 
+    // Áudio: efeitos curtos na memória e música tocada aos pedaços (stream)
+    if (al_install_audio() && al_init_acodec_addon() && al_reserve_samples(16)) {
+        carregar_som(&somRangidos[0],  "assets/sons/rangido1.wav",     0.20f, false);
+        carregar_som(&somRangidos[1],  "assets/sons/rangido2.wav",     0.20f, false);
+        carregar_som(&somRangidos[2],  "assets/sons/rangido3.wav",     0.20f, false);
+        carregar_som(&somEquilibrando, "assets/sons/equilibrando.wav", 0.25f, false); // rangido que some junto com o balanço
+        carregar_som(&somTremor,       "assets/sons/tremor.wav",       0.70f, false); // 1,5 s, o mesmo tempo do tremor
+        carregar_som(&somQueda,        "assets/sons/queda.wav",        0.80f, false);
+        carregar_som(&somImpacto,      "assets/sons/impacto.wav",      1.00f, false);
+        carregar_som(&somElevador,     "assets/sons/elevador.wav",     0.22f, false); // 2 s, o tempo da subida
+        carregar_som(&somVitoria,      "assets/sons/vitoria.wav",      0.70f, false);
+        carregar_som(&somDerrota,      "assets/sons/derrota.wav",      0.70f, false);
+        carregar_som(&somTique,        "assets/sons/tique.wav",        0.90f, false);
+        carregar_som(&somTaque,        "assets/sons/taque.wav",        0.90f, false);
+
+        // Música: as 3 camadas são carregadas pausadas e liberadas juntas, para começarem no mesmo instante
+        const char* arquivosCamadas[TOTAL_CAMADAS] = {
+            "assets/sons/musica_base.wav", "assets/sons/musica_tensao.wav", "assets/sons/musica_urgencia.wav" };
+        for (int i = 0; i < TOTAL_CAMADAS; i++) {
+            camadasMusica[i] = al_load_audio_stream(arquivosCamadas[i], 4, 2048); // 4 pedaços pequenos na memória
+            if (camadasMusica[i]) {
+                al_set_audio_stream_playmode(camadasMusica[i], ALLEGRO_PLAYMODE_LOOP);
+                al_set_audio_stream_playing(camadasMusica[i], false);
+                al_attach_audio_stream_to_mixer(camadasMusica[i], al_get_default_mixer());
+            }
+            else {
+                printf("Aviso: camada de musica nao encontrada (%s).\n", arquivosCamadas[i]);
+            }
+        }
+        aplicar_volume_musica();
+        for (int i = 0; i < TOTAL_CAMADAS; i++) {
+            if (camadasMusica[i]) {
+                al_set_audio_stream_playing(camadasMusica[i], true);
+            }
+        }
+    }
+    else {
+        printf("Aviso: nao foi possivel iniciar o audio, o jogo segue sem som.\n");
+    }
+
     al_start_timer(timer);
 
     while (rodando) {
@@ -612,6 +965,18 @@ int main() {
                 al_toggle_display_flag(display, ALLEGRO_WINDOWED, false);
                 estaTelaCheia = true;
             }
+            // Música: M liga/desliga, - e + mudam o volume
+            if (evento.keyboard.keycode == ALLEGRO_KEY_M) {
+                musicaMutada = !musicaMutada;
+                aplicar_volume_musica();
+            }
+            if (evento.keyboard.keycode == ALLEGRO_KEY_MINUS || evento.keyboard.keycode == ALLEGRO_KEY_PAD_MINUS) {
+                mudar_volume_musica(-1);
+            }
+            if (evento.keyboard.keycode == ALLEGRO_KEY_EQUALS || evento.keyboard.keycode == ALLEGRO_KEY_PAD_PLUS) {
+                mudar_volume_musica(1);
+            }
+
 
             // ESC volta para o menu principal
             if (evento.keyboard.keycode == ALLEGRO_KEY_ESCAPE) {
@@ -647,6 +1012,12 @@ int main() {
                 // tombar para o lado da lança (direita), balançando entre 1 e 2 graus
                 if (estadoFase == FASE_MONTANDO) {
                     contadorTicksAmeaca++;
+                    // De tempos em tempos, um rangido curto e discreto (sorteado)
+                    ticksProximoRangido--;
+                    if (ticksProximoRangido <= 0) {
+                        tocar_rangido_aleatorio();
+                        ticksProximoRangido = 150 + rand() % 180; // próximo entre 2,5 e 5,5 s
+                    }
                     anguloGrua = 1.5f + 0.5f * sinf(contadorTicksAmeaca * 0.05f);
                 }
                 // Verificação com Sigma M = 0: uma "mola" puxa a grua de volta para 0 grau
@@ -685,6 +1056,10 @@ int main() {
                     anguloGrua += velocidadeAngularGrua;
 
                     if (fabsf(anguloGrua) >= ANGULO_QUEDA) { // bateu no chão
+                        if (!jaBateuNoChao) {          // a batida forte só toca no 1º toque (o quique fica coberto por ela)
+                            tocar_som_uma_vez(&somImpacto);
+                            jaBateuNoChao = true;
+                        }
                         anguloGrua = direcaoQueda * ANGULO_QUEDA;
                         velocidadeAngularGrua = -velocidadeAngularGrua * 0.3f; // quica com 30% da velocidade
 
@@ -697,6 +1072,9 @@ int main() {
                 // Cronômetro regressivo
                 if (cronometroAtivo) {
                     tempoRestante = fases[faseAtual].tempoLimite - (al_get_time() - inicioFase);
+
+                    // Relógio: tique-taque nos últimos 10 s (a cada meio segundo nos últimos 5 s)
+                    tocar_relogio(tempoRestante);
 
                     if (tempoRestante <= 0.0) {
                         tempoRestante = 0.0;
@@ -725,6 +1103,7 @@ int main() {
                 // A grua parou no chão: a animação acabou, mostra a derrota e espera o REFAZER
                 if (estadoFase == FASE_TOMBANDO && anguloGrua == anguloAlvo && velocidadeAngularGrua == 0.0f) {
                     estadoFase = FASE_RESULTADO_DERROTA;
+                    tocar_som_uma_vez(&somDerrota);
                 }
 
                 // Elevador recolhe o cabo (já começa a subir durante a verificação)
@@ -739,6 +1118,7 @@ int main() {
                     else if (estadoFase == FASE_EQUILIBRANDO) {
                         // A carga chegou ao topo: a animação acabou, mostra a vitória
                         estadoFase = FASE_RESULTADO_VITORIA;
+                        tocar_som_uma_vez(&somVitoria);
                         contadorTicksParado = 0;
                     }
                 }
@@ -762,6 +1142,8 @@ int main() {
                 }
             }
 
+            atualizar_sons();
+            atualizar_musica();
             redesenhar = true;
         }
         else if (evento.type == ALLEGRO_EVENT_MOUSE_BUTTON_DOWN) {
@@ -781,10 +1163,17 @@ int main() {
                     recorde = carregar_recorde("recorde.txt");
                     telaAtual = TELA_RECORDES;
                 }
-                // Botão SAIR (760, 640 a 1160, 720)
+                // Botão CONFIGURACOES (760, 640 a 1160, 720)
                 else if (ponto_no_retangulo(mx, my, 760, 640, 1160, 720)) {
+                    telaAtual = TELA_CONFIGURACOES;
+                }
+                // Botão SAIR (760, 750 a 1160, 830)
+                else if (ponto_no_retangulo(mx, my, 760, 750, 1160, 830)) {
                     rodando = false;
                 }
+            }
+            else if (telaAtual == TELA_CONFIGURACOES) {
+                clicar_tela_configuracoes(mx, my);
             }
             else if (telaAtual == TELA_RECORDES) {
                 // Botão VOLTAR AO MENU (760, 650 a 1160, 730)
@@ -916,12 +1305,20 @@ int main() {
                 al_draw_rectangle(760, 530, 1160, 610, al_map_rgb(255, 255, 255), 3);
                 desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 960, 558, 3.0f, ALLEGRO_ALIGN_CENTRE, "RECORDES");
 
-                // Botão SAIR
+                // Botão CONFIGURACOES
                 al_draw_filled_rectangle(760, 640, 1160, 720, al_map_rgb(114, 47, 55));
                 al_draw_rectangle(760, 640, 1160, 720, al_map_rgb(255, 255, 255), 3);
-                desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 960, 668, 3.0f, ALLEGRO_ALIGN_CENTRE, "SAIR");
+                desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 960, 668, 3.0f, ALLEGRO_ALIGN_CENTRE, "CONFIGURACOES");
 
-                desenhar_texto_escalado(fonte, al_map_rgb(70, 90, 120), 960, 775, 2.0f, ALLEGRO_ALIGN_CENTRE, "Use o MOUSE para jogar  |  [F11] Tela Cheia");
+                // Botão SAIR
+                al_draw_filled_rectangle(760, 750, 1160, 830, al_map_rgb(114, 47, 55));
+                al_draw_rectangle(760, 750, 1160, 830, al_map_rgb(255, 255, 255), 3);
+                desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 960, 778, 3.0f, ALLEGRO_ALIGN_CENTRE, "SAIR");
+
+                desenhar_texto_escalado(fonte, al_map_rgb(70, 90, 120), 960, 885, 2.0f, ALLEGRO_ALIGN_CENTRE, "Use o MOUSE para jogar  |  [F11] Tela Cheia");
+            }
+            else if (telaAtual == TELA_CONFIGURACOES) {
+                desenhar_tela_configuracoes(fonte, cenario);
             }
             else if (telaAtual == TELA_RECORDES) {
                 if (cenario) {
@@ -1145,6 +1542,13 @@ int main() {
                     al_draw_rectangle(1500, 890, 1850, 970, al_map_rgb(255, 255, 255), 3);
                     desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 1680, 920, 2.2f, ALLEGRO_ALIGN_CENTRE, "REFAZER [ESPACO]");
                 }
+
+                // ==================== ATALHOS DA MÚSICA (ao lado da caixa da FASE, mesmo estilo) ====================
+                char txtMusica[96];
+                snprintf(txtMusica, sizeof(txtMusica), "MUSICA [M]: %s  |  VOLUME [-][+]: %d%%",
+                    musicaMutada ? "OFF" : "ON", nivelVolumeMusica * 10);
+                al_draw_filled_rectangle(240, 105, 870, 145, al_map_rgba(15, 20, 28, 215));
+                desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 250, 118, 2.0f, ALLEGRO_ALIGN_LEFT, txtMusica);
             }
 
             al_flip_display();
@@ -1161,6 +1565,20 @@ int main() {
     }
     for (int i = 0; i < 4; i++) {
         al_destroy_bitmap(carga[i].sprite);
+    }
+
+    // Sons (RNF02)
+    al_stop_samples();
+    Som* todosSons[12] = { &somTique, &somTaque, &somRangidos[0], &somRangidos[1], &somRangidos[2], &somEquilibrando, &somTremor, &somQueda, &somImpacto, &somElevador, &somVitoria, &somDerrota };
+    for (int i = 0; i < 12; i++) {
+        if (todosSons[i]->sample) {
+            al_destroy_sample(todosSons[i]->sample);
+        }
+    }
+    for (int i = 0; i < TOTAL_CAMADAS; i++) {
+        if (camadasMusica[i]) {
+            al_destroy_audio_stream(camadasMusica[i]);
+        }
     }
 
     al_destroy_font(fonte);

@@ -28,9 +28,13 @@ typedef enum TelaJogo {
 // Medido no sprite: lança com ~487 px de comprimento a ~520 px de altura -> atan(520/487) ≈ 47°
 #define ANGULO_QUEDA 47.0f
 
-// Posição da barrinha do topo do cabo dentro de cada quadro do elevador (sprite de 250 x 250)
+// Posição da barrinha do topo do cabo dentro do quadro original do elevador (250 x 250)
 #define ELEVADOR_TOPO_X 121.5f
 #define ELEVADOR_TOPO_Y 11.0f
+// A spritesheet do elevador foi recortada (só as colunas vazias): cada quadro tem 56 px de largura
+// e começa 93 px depois do início do quadro original de 250 px. Isso economiza memória de vídeo.
+#define ELEVADOR_QUADRO_LARGURA 56
+#define ELEVADOR_RECORTE_X 93
 
 // Estados de uma rodada (fase) dentro da TELA_JOGO
 typedef enum EstadoFase {
@@ -896,7 +900,7 @@ int main() {
 
             if (telaAtual == TELA_MENU) {
                 if (cenariomenu) {
-                    al_draw_bitmap(cenariomenu, 0, 0, 0);
+                    al_draw_scaled_bitmap(cenariomenu, 0, 0, 320, 180, 0, 0, 1920, 1080, 0); // pixel art ampliada 6x
                 }
 
                 desenhar_texto_escalado(fonte, al_map_rgb(240, 190, 40), 960, 210, 4.5f, ALLEGRO_ALIGN_CENTRE, "EQUILIBRIO: TORQUE CHALLENGE");
@@ -921,7 +925,7 @@ int main() {
             }
             else if (telaAtual == TELA_RECORDES) {
                 if (cenario) {
-                    al_draw_bitmap(cenario, 0, 0, 0);
+                    al_draw_scaled_bitmap(cenario, 0, 0, 320, 180, 0, 0, 1920, 1080, 0); // pixel art ampliada 6x
                 }
                 al_draw_filled_rectangle(400, 180, 1520, 820, al_map_rgba(15, 20, 28, 235));
                 al_draw_rectangle(400, 180, 1520, 820, al_map_rgb(255, 255, 255), 4);
@@ -941,7 +945,7 @@ int main() {
             }
             else if (telaAtual == TELA_VITORIA_FINAL) {
                 if (cenario) {
-                    al_draw_bitmap(cenario, 0, 0, 0);
+                    al_draw_scaled_bitmap(cenario, 0, 0, 320, 180, 0, 0, 1920, 1080, 0); // pixel art ampliada 6x
                 }
                 al_draw_filled_rectangle(400, 180, 1520, 820, al_map_rgba(15, 25, 20, 235));
                 al_draw_rectangle(400, 180, 1520, 820, al_map_rgb(60, 200, 90), 4);
@@ -964,7 +968,7 @@ int main() {
                 desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 960, 678, 2.8f, ALLEGRO_ALIGN_CENTRE, "MENU INICIAL");
             }
             else if (telaAtual == TELA_JOGO) {
-                al_draw_bitmap(cenario, 0, 0, 0);
+                al_draw_scaled_bitmap(cenario, 0, 0, 320, 180, 0, 0, 1920, 1080, 0); // pixel art ampliada 6x
                 // ---------- Grua e tudo o que está preso nela (gira em volta da base) ----------
                 al_draw_scaled_rotated_bitmap(grua, 260, 345, PIVO_GRUA_X, PIVO_GRUA_Y, 2.5f, 2.5f, anguloGrua * ALLEGRO_PI / 180.0f, 0);
 
@@ -1009,8 +1013,9 @@ int main() {
                 float linhaInicial = ELEVADOR_TOPO_Y + corteTopo / 2.5f; // o sprite está ampliado 2,5 vezes
                 if (linhaInicial < 250.0f) {
                     al_draw_scaled_bitmap(elevador,
-                        quadroElevador * 250, linhaInicial, 250, 250 - linhaInicial,  // pedaço do sprite sem o topo
-                        elevadorX, caboGiradoY, 625, (250 - linhaInicial) * 2.5f, 0); // sempre começa na lança
+                        quadroElevador * ELEVADOR_QUADRO_LARGURA, linhaInicial, ELEVADOR_QUADRO_LARGURA, 250 - linhaInicial, // pedaço do quadro sem o topo
+                        elevadorX + ELEVADOR_RECORTE_X * 2.5f, caboGiradoY,                              // sempre começa na lança
+                        ELEVADOR_QUADRO_LARGURA * 2.5f, (250 - linhaInicial) * 2.5f, 0);
                 }
                 al_draw_scaled_bitmap(carga[indiceSpriteCarga].sprite, 0, 0, 250, 250, cargaX, cargaY, 625, 625, 0);
 

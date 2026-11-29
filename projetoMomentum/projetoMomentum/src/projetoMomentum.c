@@ -22,6 +22,14 @@ typedef enum TelaJogo {
 #define PIVO_GRUA_X 900.0f
 #define PIVO_GRUA_Y 912.5f
 
+// Ângulo em que a ponta da lança (ou da contralança) encosta no chão.
+// Medido no sprite: lança com ~487 px de comprimento a ~520 px de altura -> atan(520/487) ≈ 47°
+#define ANGULO_QUEDA 47.0f
+
+// Posição da barrinha do topo do cabo dentro de cada quadro do elevador (sprite de 250 x 250)
+#define ELEVADOR_TOPO_X 121.5f
+#define ELEVADOR_TOPO_Y 11.0f
+
 // 1 = liga a tecla D para testar a inclinação da grua (0°, +10°, -10°)
 #define DEBUG_ANIMACAO 1
 
@@ -354,12 +362,12 @@ void acionar_confirmar_ou_reset(Pesos peso[], Coordenadas slotsContraLanca[], in
             fases[faseAtual].valorCarga, fases[faseAtual].distanciaCarga);
 
         if (equilibrio == 1) {
-            anguloAlvo = -90.0f; // tomba para a esquerda
+            anguloAlvo = -ANGULO_QUEDA; // tomba para a esquerda
             estadoFase = FASE_TOMBANDO;
             contadorTicksQueda = 0;
         }
         else if (equilibrio == -1) {
-            anguloAlvo = 90.0f;  // tomba para a direita
+            anguloAlvo = ANGULO_QUEDA;  // tomba para a direita
             estadoFase = FASE_TOMBANDO;
             contadorTicksQueda = 0;
         }
@@ -671,7 +679,7 @@ int main() {
                         equilibrio = calcular_torque(slotsContraLanca, TOTAL_SLOTS,
                             fases[faseAtual].valorCarga, fases[faseAtual].distanciaCarga);
 
-                        anguloAlvo = (equilibrio == 1) ? -90.0f : 90.0f;
+                        anguloAlvo = (equilibrio == 1) ? -ANGULO_QUEDA : ANGULO_QUEDA;
                         estadoFase = FASE_TOMBANDO;
                         contadorTicksQueda = 0;
                     }
@@ -941,8 +949,10 @@ int main() {
                 float cargaX = slotsCarga[indiceSlotCarga].comecoX;
                 float cargaY = slotsCarga[indiceSlotCarga].comecoY - subidaCarga;
 
-                float caboX = elevadorX + 312.5f; // topo do cabo (meio do sprite de 625 px)
-                float caboY = elevadorY;
+                // Ponto onde a barrinha do topo do cabo encaixa na lança
+                // (no sprite de 250 px: x = 121,5 e y = 11; ampliado 2,5 vezes na tela)
+                float caboX = elevadorX + ELEVADOR_TOPO_X * 2.5f;
+                float caboY = elevadorY + ELEVADOR_TOPO_Y * 2.5f;
                 float caboGiradoX, caboGiradoY;
                 girar_ponto(caboX, caboY, anguloGrua, &caboGiradoX, &caboGiradoY);
 
@@ -953,15 +963,24 @@ int main() {
                 cargaX += deslocX;
                 cargaY += deslocY;
 
-                // A carga não pode afundar no chão
+                // A carga não pode afundar no chão. Se a lança desceu demais, a carga
+                // fica apoiada no chão e o cabo fica mais curto: cortamos o topo do
+                // sprite do elevador para a corda nunca passar por cima da lança.
                 float yChao = slotsCarga[indiceSlotCarga].comecoY;
+                float corteTopo = 0.0f; // quantos pixels (na tela) cortar do topo do elevador
                 if (cargaY > yChao) {
-                    float afundou = cargaY - yChao;
-                    cargaY -= afundou;
-                    elevadorY -= afundou; // a plataforma do elevador acompanha a carga
+                    corteTopo = cargaY - yChao;
+                    cargaY = yChao;
                 }
 
-                al_draw_scaled_bitmap(elevador, quadroElevador * 250, 0, 250, 250, elevadorX, elevadorY, 625, 625, 0);
+                // Primeira linha do sprite que aparece: a barrinha do topo (linha 11),
+                // mais o pedaço de cabo que "sobrou" porque a carga apoiou no chão
+                float linhaInicial = ELEVADOR_TOPO_Y + corteTopo / 2.5f; // o sprite está ampliado 2,5 vezes
+                if (linhaInicial < 250.0f) {
+                    al_draw_scaled_bitmap(elevador,
+                        quadroElevador * 250, linhaInicial, 250, 250 - linhaInicial,  // pedaço do sprite sem o topo
+                        elevadorX, caboGiradoY, 625, (250 - linhaInicial) * 2.5f, 0); // sempre começa na lança
+                }
                 al_draw_scaled_bitmap(carga[indiceSpriteCarga].sprite, 0, 0, 250, 250, cargaX, cargaY, 625, 625, 0);
 
                 // Pesos já encaixados na contralança

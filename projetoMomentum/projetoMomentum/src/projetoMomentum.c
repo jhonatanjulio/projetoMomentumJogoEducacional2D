@@ -86,7 +86,6 @@ TelaJogo telaAtual = TELA_MENU;
 float anguloGrua = 0.0f;            // ângulo da grua em graus
 float anguloAlvo = 0.0f;            // ângulo para onde a grua tomba (esquerda negativo, direita positivo)
 float velocidadeAngularGrua = 0.0f; // graus por frame
-float aceleracaoGrua = 0.05f;       // aceleração em graus por frame ao quadrado
 int equilibrio = 0;
 
 // Estado atual da rodada (ver enum EstadoFase)
@@ -695,25 +694,19 @@ int main() {
                         estadoFase = FASE_TOMBANDO; // começa a queda
                     }
                 }
-                // Atualização da física de rotação da grua
-                else if (anguloGrua < anguloAlvo) {
-                    velocidadeAngularGrua += aceleracaoGrua;
+                // Queda: quanto mais inclinada, mais rápido a grua cai
+                else if (estadoFase == FASE_TOMBANDO) {
+                    velocidadeAngularGrua += direcaoQueda * (0.02f + 0.004f * fabsf(anguloGrua));
                     anguloGrua += velocidadeAngularGrua;
-                    if (anguloGrua > anguloAlvo) {
-                        anguloGrua = anguloAlvo;
-                        velocidadeAngularGrua = 0.0f;
+
+                    if (fabsf(anguloGrua) >= ANGULO_QUEDA) { // bateu no chão
+                        anguloGrua = direcaoQueda * ANGULO_QUEDA;
+                        velocidadeAngularGrua = -velocidadeAngularGrua * 0.3f; // quica com 30% da velocidade
+
+                        if (fabsf(velocidadeAngularGrua) < 0.3f) { // quique fraco demais: para de vez
+                            velocidadeAngularGrua = 0.0f;
+                        }
                     }
-                }
-                else if (anguloGrua > anguloAlvo) {
-                    velocidadeAngularGrua += aceleracaoGrua;
-                    anguloGrua -= velocidadeAngularGrua;
-                    if (anguloGrua < anguloAlvo) {
-                        anguloGrua = anguloAlvo;
-                        velocidadeAngularGrua = 0.0f;
-                    }
-                }
-                else {
-                    velocidadeAngularGrua = 0.0f;
                 }
 
                 // Cronômetro regressivo
@@ -745,7 +738,7 @@ int main() {
                 }
 
                 // Estado de queda: espera 1,5 s (90 ticks) após tocar o chão para o aluno ler o torque ou apertar Espaço
-                if (estadoFase == FASE_TOMBANDO && anguloGrua == anguloAlvo) {
+                if (estadoFase == FASE_TOMBANDO && anguloGrua == anguloAlvo && velocidadeAngularGrua == 0.0f) {
                     contadorTicksQueda++;
                     if (contadorTicksQueda >= 90) {
                         carregar_fase(faseAtual, peso, 5, slotsContraLanca, TOTAL_SLOTS);

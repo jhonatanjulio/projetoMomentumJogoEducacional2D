@@ -15,6 +15,18 @@ typedef enum TelaJogo {
     TELA_VITORIA_FINAL = 3
 } TelaJogo;
 
+#define TOTAL_SLOTS 13 // posições da contralança (distância 1 a 13 a partir do mastro)
+
+// Estados de uma rodada (fase) dentro da TELA_JOGO
+typedef enum EstadoFase {
+    FASE_MONTANDO,          // jogador arrastando os pesos para a contralança
+    FASE_VERIFICANDO,       // (Etapa 3) elevador subindo e grua tremendo conforme Sigma M
+    FASE_EQUILIBRANDO,      // Sigma M = 0: carga subindo até o topo
+    FASE_TOMBANDO,          // Sigma M != 0 ou tempo esgotado: grua caindo
+    FASE_RESULTADO_VITORIA, // rodada vencida (avança de fase)
+    FASE_RESULTADO_DERROTA  // (Etapa 5) grua no chão, mostrando a derrota
+} EstadoFase;
+
 typedef struct Fases {
     int dificuldade;                      // de 1 a 3 (facil, medio, dificil)
     int valorCarga;                       // peso da carga na lança
@@ -59,8 +71,8 @@ float velocidadeAngularGrua = 0.0f; // graus por frame
 float aceleracaoGrua = 0.05f;       // aceleração em graus por frame ao quadrado
 int equilibrio = 0;
 
-// 0 = montando, 1 = carga subindo (vitória), 2 = fase concluída, 3 = grua caindo/derrota
-int estadoFase = 0;
+// Estado atual da rodada (ver enum EstadoFase)
+EstadoFase estadoFase = FASE_MONTANDO;
 int quadroElevador = 0;          // quadro atual do spritesheet do elevador (0 a 14)
 int contadorTicksElevador = 0;   // conta os ticks até trocar de quadro
 int contadorTicksParado = 0;     // conta os ticks com a carga parada lá em cima
@@ -244,7 +256,7 @@ void carregar_fase(int indice, Pesos pesos[], int totalPesos, Coordenadas slots[
     velocidadeAngularGrua = 0.0f;
     equilibrio = 0;
 
-    estadoFase = 0;
+    estadoFase = FASE_MONTANDO;
     quadroElevador = 0;
     contadorTicksElevador = 0;
     contadorTicksParado = 0;
@@ -293,22 +305,22 @@ void carregar_fase(int indice, Pesos pesos[], int totalPesos, Coordenadas slots[
 
 // Ação unificada do botão Confirmar / Refazer (chamada pelo Mouse ou pela tecla Espaço)
 void acionar_confirmar_ou_reset(Pesos peso[], Coordenadas slotsContraLanca[], int* indice_arrastado) {
-    if (estadoFase == 0 && *indice_arrastado == -1 && cronometroAtivo) {
+    if (estadoFase == FASE_MONTANDO && *indice_arrastado == -1 && cronometroAtivo) {
         // Para o cronômetro e guarda o Δt (RN01)
         cronometroAtivo = false;
         tempoGasto = al_get_time() - inicioFase;
 
-        equilibrio = calcular_torque(slotsContraLanca, 13,
+        equilibrio = calcular_torque(slotsContraLanca, TOTAL_SLOTS,
             fases[faseAtual].valorCarga, fases[faseAtual].distanciaCarga);
 
         if (equilibrio == 1) {
             anguloAlvo = -90.0f; // tomba para a esquerda
-            estadoFase = 3;
+            estadoFase = FASE_TOMBANDO;
             contadorTicksQueda = 0;
         }
         else if (equilibrio == -1) {
             anguloAlvo = 90.0f;  // tomba para a direita
-            estadoFase = 3;
+            estadoFase = FASE_TOMBANDO;
             contadorTicksQueda = 0;
         }
         else {
@@ -323,16 +335,16 @@ void acionar_confirmar_ou_reset(Pesos peso[], Coordenadas slotsContraLanca[], in
             }
 
             anguloAlvo = 0.0f;
-            estadoFase = 1; // sobe a carga
+            estadoFase = FASE_EQUILIBRANDO; // sobe a carga
             quadroElevador = 0;
             contadorTicksElevador = 0;
             contadorTicksParado = 0;
         }
     }
-    else if (estadoFase == 3) {
+    else if (estadoFase == FASE_TOMBANDO) {
         // Reset imediato se estiver caindo ou caída (RN04)
         *indice_arrastado = -1;
-        carregar_fase(faseAtual, peso, 5, slotsContraLanca, 13);
+        carregar_fase(faseAtual, peso, 5, slotsContraLanca, TOTAL_SLOTS);
     }
 }
 
@@ -546,12 +558,12 @@ int main() {
                 if (evento.keyboard.keycode == ALLEGRO_KEY_R) {
                     pontuacaoTotal = 0.0;
                     indice_arrastado = -1;
-                    carregar_fase(0, peso, 5, slotsContraLanca, 10);
+                    carregar_fase(0, peso, 5, slotsContraLanca, TOTAL_SLOTS);
                 }
 
                 if (evento.keyboard.keycode == ALLEGRO_KEY_N) {
                     int proximaFase = (faseAtual + 1) % 5;
-                    carregar_fase(proximaFase, peso, 5, slotsContraLanca, 10);
+                    carregar_fase(proximaFase, peso, 5, slotsContraLanca, TOTAL_SLOTS);
                     indice_arrastado = -1;
                 }
 
@@ -598,26 +610,26 @@ int main() {
                             indice_arrastado = -1;
                         }
 
-                        equilibrio = calcular_torque(slotsContraLanca, 10,
+                        equilibrio = calcular_torque(slotsContraLanca, TOTAL_SLOTS,
                             fases[faseAtual].valorCarga, fases[faseAtual].distanciaCarga);
 
                         anguloAlvo = (equilibrio == 1) ? -90.0f : 90.0f;
-                        estadoFase = 3;
+                        estadoFase = FASE_TOMBANDO;
                         contadorTicksQueda = 0;
                     }
                 }
 
                 // Estado de queda: espera 1,5 s (90 ticks) após tocar o chão para o aluno ler o torque ou apertar Espaço
-                if (estadoFase == 3 && anguloGrua == anguloAlvo) {
+                if (estadoFase == FASE_TOMBANDO && anguloGrua == anguloAlvo) {
                     contadorTicksQueda++;
                     if (contadorTicksQueda >= 90) {
-                        carregar_fase(faseAtual, peso, 5, slotsContraLanca, 10);
+                        carregar_fase(faseAtual, peso, 5, slotsContraLanca, TOTAL_SLOTS);
                         indice_arrastado = -1;
                     }
                 }
 
                 // Animação de vitória: recolhe o cabo
-                if (estadoFase == 1) {
+                if (estadoFase == FASE_EQUILIBRANDO) {
                     if (quadroElevador < 14) {
                         contadorTicksElevador++;
                         if (contadorTicksElevador >= 8) {
@@ -628,13 +640,13 @@ int main() {
                     else {
                         contadorTicksParado++;
                         if (contadorTicksParado >= 60) {
-                            estadoFase = 2;
+                            estadoFase = FASE_RESULTADO_VITORIA;
                         }
                     }
                 }
 
                 // Avança de fase ou vai para a tela de vitória final
-                if (estadoFase == 2) {
+                if (estadoFase == FASE_RESULTADO_VITORIA) {
                     int proximaFase = faseAtual + 1;
                     if (proximaFase >= 5) {
                         ultimaPontuacaoFinal = pontuacaoTotal;
@@ -643,7 +655,7 @@ int main() {
                         telaAtual = TELA_VITORIA_FINAL;
                     }
                     else {
-                        carregar_fase(proximaFase, peso, 5, slotsContraLanca, 10);
+                        carregar_fase(proximaFase, peso, 5, slotsContraLanca, TOTAL_SLOTS);
                         indice_arrastado = -1;
                     }
                 }
@@ -660,7 +672,7 @@ int main() {
                 if (ponto_no_retangulo(mx, my, 760, 420, 1160, 500)) {
                     pontuacaoTotal = 0.0;
                     indice_arrastado = -1;
-                    carregar_fase(0, peso, 5, slotsContraLanca, 10);
+                    carregar_fase(0, peso, 5, slotsContraLanca, TOTAL_SLOTS);
                     telaAtual = TELA_JOGO;
                 }
                 // Botão RECORDES (760, 530 a 1160, 610)
@@ -683,7 +695,7 @@ int main() {
                 // Botão JOGAR NOVAMENTE (760, 540 a 1160, 620)
                 if (ponto_no_retangulo(mx, my, 760, 540, 1160, 620)) {
                     pontuacaoTotal = 0.0;
-                    carregar_fase(0, peso, 5, slotsContraLanca, 10);
+                    carregar_fase(0, peso, 5, slotsContraLanca, TOTAL_SLOTS);
                     telaAtual = TELA_JOGO;
                 }
                 // Botão MENU INICIAL (760, 650 a 1160, 730)
@@ -703,7 +715,7 @@ int main() {
                     acionar_confirmar_ou_reset(peso, slotsContraLanca, &indice_arrastado);
                 }
                 // Captura de blocos no inventário ou na contralança
-                else if (indice_arrastado == -1 && estadoFase == 0 && cronometroAtivo) {
+                else if (indice_arrastado == -1 && estadoFase == FASE_MONTANDO && cronometroAtivo) {
                     for (int i = 0; i < 5; i++) {
                         if (!peso[i].disponivel) {
                             continue;
@@ -921,9 +933,9 @@ int main() {
                 desenhar_texto_escalado(fonte, al_map_rgb(240, 190, 40), 1405, 80, 2.2f, ALLEGRO_ALIGN_LEFT, txtRecHUD);
 
                 // ==================== PAINEL DE EXPRESSÃO COMPLETA DO TORQUE (PÓS-CONFIRMAÇÃO) ====================
-                if (estadoFase == 1 || estadoFase == 3) {
+                if (estadoFase == FASE_EQUILIBRANDO || estadoFase == FASE_TOMBANDO) {
                     al_draw_filled_rectangle(410, 305, 1510, 535, al_map_rgba(15, 20, 28, 240));
-                    ALLEGRO_COLOR corBorda = (estadoFase == 1) ? al_map_rgb(60, 210, 90) : al_map_rgb(230, 60, 50);
+                    ALLEGRO_COLOR corBorda = (estadoFase == FASE_EQUILIBRANDO) ? al_map_rgb(60, 210, 90) : al_map_rgb(230, 60, 50);
                     al_draw_rectangle(410, 305, 1510, 535, corBorda, 3);
 
                     char lin1[128], lin2[128], lin3[128], lin4[128];
@@ -931,7 +943,7 @@ int main() {
                     snprintf(lin2, sizeof(lin2), "Contralanca (Esq): %s", expressaoTorqueEsq);
                     snprintf(lin3, sizeof(lin3), "Lanca (Dir)      : %dx%d = %.0f", fases[faseAtual].valorCarga, fases[faseAtual].distanciaCarga, ultimoTorqueDir);
 
-                    if (estadoFase == 1) {
+                    if (estadoFase == FASE_EQUILIBRANDO) {
                         snprintf(lin4, sizeof(lin4), "Sigma M = %.0f - %.0f = 0  ->  EQUILIBRIO! (+%.1f pts)", ultimoTorqueEsq, ultimoTorqueDir, pontuacaoFase);
                     }
                     else if (tempoEsgotado) {
@@ -948,12 +960,12 @@ int main() {
                 }
 
                 // ==================== BOTÃO CONFIRMAR / REFAZER ====================
-                if (estadoFase == 0) {
+                if (estadoFase == FASE_MONTANDO) {
                     al_draw_filled_rectangle(1500, 890, 1850, 970, al_map_rgb(45, 160, 70));
                     al_draw_rectangle(1500, 890, 1850, 970, al_map_rgb(255, 255, 255), 3);
                     desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 1675, 920, 2.2f, ALLEGRO_ALIGN_CENTRE, "CONFIRMAR [ESPACO]");
                 }
-                else if (estadoFase == 3) {
+                else if (estadoFase == FASE_TOMBANDO) {
                     al_draw_filled_rectangle(1500, 890, 1850, 970, al_map_rgb(210, 65, 50));
                     al_draw_rectangle(1500, 890, 1850, 970, al_map_rgb(255, 255, 255), 3);
                     desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 1680, 920, 2.2f, ALLEGRO_ALIGN_CENTRE, "REFAZER [ESPACO]");

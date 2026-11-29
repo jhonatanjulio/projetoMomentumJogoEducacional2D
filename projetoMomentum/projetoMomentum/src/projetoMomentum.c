@@ -118,6 +118,7 @@ double pontuacaoFase = 0.0;        // pontos ganhos na fase atual (RF09)
 double pontuacaoTotal = 0.0;       // soma das fases concluídas na partida (RF09)
 double ultimaPontuacaoFinal = 0.0; // guarda a pontuação ao fechar as 5 fases
 double recorde = 0.0;              // maior pontuação total registrada em arquivo (RF11)
+char caminhoRecorde[512] = "recorde.txt"; // trocado no main pela pasta de dados do usuário
 
 // Guarda os últimos valores e a expressão completa para escrever na tela após confirmar (RF05)
 double ultimoTorqueEsq = 0.0;
@@ -713,7 +714,7 @@ void acionar_confirmar_ou_reset(Pesos peso[], Coordenadas slotsContraLanca[], in
 
             if (pontuacaoTotal > recorde) {
                 recorde = pontuacaoTotal;
-                salvar_recorde("recorde.txt", recorde);
+                salvar_recorde(caminhoRecorde, recorde);
             }
         }
     }
@@ -725,9 +726,23 @@ void acionar_confirmar_ou_reset(Pesos peso[], Coordenadas slotsContraLanca[], in
 }
 
 int main() {
+    // Nome usado pelo Allegro para criar a pasta de dados do jogo (em AppData)
+    al_set_org_name("ProjetoMomentum");
+    al_set_app_name("EquilibrioTorqueChallenge");
+
     if (!al_init()) {
         printf("Falha ao inicializar o Allegro.\n");
         return -1;
+    }
+
+    // O recorde fica na pasta de dados do usuário, porque a pasta onde o jogo é
+    // instalado (Arquivos de Programas) não permite gravar arquivos
+    ALLEGRO_PATH* pastaDados = al_get_standard_path(ALLEGRO_USER_DATA_PATH);
+    if (pastaDados) {
+        al_make_directory(al_path_cstr(pastaDados, ALLEGRO_NATIVE_PATH_SEP));
+        al_set_path_filename(pastaDados, "recorde.txt");
+        snprintf(caminhoRecorde, sizeof(caminhoRecorde), "%s", al_path_cstr(pastaDados, ALLEGRO_NATIVE_PATH_SEP));
+        al_destroy_path(pastaDados);
     }
 
     if (!al_init_primitives_addon()) {
@@ -771,6 +786,14 @@ int main() {
     // O jogo já abre em tela cheia (o F11 alterna entre tela cheia e janela)
     al_toggle_display_flag(display, ALLEGRO_FULLSCREEN_WINDOW, true);
     estaTelaCheia = true;
+
+    al_set_window_title(display, "Equilíbrio: Torque Challenge");
+
+    // Ícone na janela e na barra de tarefas (o ícone do .exe vem do recursos.rc)
+    ALLEGRO_BITMAP* icone = al_load_bitmap("assets/icone.png");
+    if (icone != NULL) {
+        al_set_display_icon(display, icone);
+    }
 
     ALLEGRO_FONT* fonte = al_create_builtin_font();
     if (!fonte) {
@@ -884,7 +907,7 @@ int main() {
         return -1;
     }
 
-    recorde = carregar_recorde("recorde.txt");
+    recorde = carregar_recorde(caminhoRecorde);
 
     ALLEGRO_EVENT_QUEUE* fila_eventos = al_create_event_queue();
     if (!fila_eventos) {
@@ -1160,7 +1183,7 @@ int main() {
                 }
                 // Botão RECORDES (760, 530 a 1160, 610)
                 else if (ponto_no_retangulo(mx, my, 760, 530, 1160, 610)) {
-                    recorde = carregar_recorde("recorde.txt");
+                    recorde = carregar_recorde(caminhoRecorde);
                     telaAtual = TELA_RECORDES;
                 }
                 // Botão CONFIGURACOES (760, 640 a 1160, 720)
@@ -1557,6 +1580,9 @@ int main() {
     }
 
     // Limpeza de memória (RNF02)
+    if (icone) {
+        al_destroy_bitmap(icone);
+    }
     al_destroy_bitmap(cenario);
     al_destroy_bitmap(grua);
     al_destroy_bitmap(elevador);

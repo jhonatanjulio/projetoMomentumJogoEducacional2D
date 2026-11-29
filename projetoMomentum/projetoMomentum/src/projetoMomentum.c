@@ -85,6 +85,8 @@ int quadroElevador = 0;          // quadro atual do spritesheet do elevador (0 a
 int contadorTicksElevador = 0;   // conta os ticks até trocar de quadro
 int contadorTicksParado = 0;     // conta os ticks com a carga parada lá em cima
 int contadorTicksQueda = 0;      // conta os ticks após a grua cair para reiniciar a fase
+int contadorTicksAmeaca = 0;     // conta os ticks da montagem (usado no balanço da grua)
+float fatorTesteAmeaca = 1.0f;   // 1 = normal; a tecla D de debug troca para 5 (exagera a inclinação)
 
 double inicioFase = 0.0;         // momento em que a fase começou (al_get_time, em segundos)
 double tempoRestante = 0.0;      // segundos que faltam para o tempo acabar
@@ -298,6 +300,7 @@ void carregar_fase(int indice, Pesos pesos[], int totalPesos, Coordenadas slots[
     contadorTicksElevador = 0;
     contadorTicksParado = 0;
     contadorTicksQueda = 0;
+    contadorTicksAmeaca = 0;
 
     inicioFase = al_get_time();
     tempoRestante = fases[faseAtual].tempoLimite;
@@ -609,26 +612,28 @@ int main() {
                 }
 
 #if DEBUG_ANIMACAO
-                // Teste: D alterna a inclinação da grua entre 0, +10 e -10 graus
-                if (evento.keyboard.keycode == ALLEGRO_KEY_D && estadoFase == FASE_MONTANDO) {
-                    if (anguloGrua == 0.0f) {
-                        anguloGrua = 10.0f;
-                    }
-                    else if (anguloGrua == 10.0f) {
-                        anguloGrua = -10.0f;
+                // Teste: D exagera a ameaça 5 vezes (5 a 10 graus) para conferir o encaixe dos pesos
+                if (evento.keyboard.keycode == ALLEGRO_KEY_D) {
+                    if (fatorTesteAmeaca == 1.0f) {
+                        fatorTesteAmeaca = 5.0f;
                     }
                     else {
-                        anguloGrua = 0.0f;
+                        fatorTesteAmeaca = 1.0f;
                     }
-                    anguloAlvo = anguloGrua; // a física não puxa a grua de volta
                 }
 #endif
             }
         }
         else if (evento.type == ALLEGRO_EVENT_TIMER) {
             if (telaAtual == TELA_JOGO) {
+                // Montagem: a contralança ainda está vazia, então a grua "ameaça"
+                // tombar para o lado da lança (direita), balançando entre 1 e 2 graus
+                if (estadoFase == FASE_MONTANDO) {
+                    contadorTicksAmeaca++;
+                    anguloGrua = fatorTesteAmeaca * (1.5f + 0.5f * sinf(contadorTicksAmeaca * 0.05f));
+                }
                 // Atualização da física de rotação da grua
-                if (anguloGrua < anguloAlvo) {
+                else if (anguloGrua < anguloAlvo) {
                     velocidadeAngularGrua += aceleracaoGrua;
                     anguloGrua += velocidadeAngularGrua;
                     if (anguloGrua > anguloAlvo) {
@@ -769,12 +774,24 @@ int main() {
                 }
                 // Captura de blocos no inventário ou na contralança
                 else if (indice_arrastado == -1 && estadoFase == FASE_MONTANDO && cronometroAtivo) {
+                    // Pesos encaixados estão inclinados junto com a grua: para testar o clique
+                    // neles, "desgira" o mouse (gira com o ângulo negativo)
+                    float mxReto, myReto;
+                    girar_ponto(mx, my, -anguloGrua, &mxReto, &myReto);
+
                     for (int i = 0; i < 5; i++) {
                         if (!peso[i].disponivel) {
                             continue;
                         }
 
-                        if (ponto_no_retangulo(mx, my,
+                        float testeX = mx;
+                        float testeY = my;
+                        if (peso[i].slotAtual != -1) {
+                            testeX = mxReto;
+                            testeY = myReto;
+                        }
+
+                        if (ponto_no_retangulo(testeX, testeY,
                             peso[i].destinoX, peso[i].destinoY,
                             peso[i].destinoX + peso[i].destinoW, peso[i].destinoY + peso[i].destinoH)) {
 
@@ -784,6 +801,10 @@ int main() {
                                 slotsContraLanca[peso[i].slotAtual].ocupado = false;
                                 slotsContraLanca[peso[i].slotAtual].pesoOcupante = 0;
                                 peso[i].slotAtual = -1;
+
+                                // O peso sai da grua e passa a seguir o mouse (sem inclinação)
+                                peso[i].destinoX = mx - (peso[i].destinoW / 2);
+                                peso[i].destinoY = my - (peso[i].destinoH / 2);
                             }
                             break;
                         }
@@ -801,8 +822,12 @@ int main() {
             if (telaAtual == TELA_JOGO && indice_arrastado != -1) {
                 bool foiPosicionado = false;
 
-                for (int i = 0; i < 13; i++) {
-                    if (ponto_no_retangulo((float)evento.mouse.x, (float)evento.mouse.y,
+                // Os slots estão inclinados junto com a grua: "desgira" o mouse antes de testar
+                float mxReto, myReto;
+                girar_ponto((float)evento.mouse.x, (float)evento.mouse.y, -anguloGrua, &mxReto, &myReto);
+
+                for (int i = 0; i < TOTAL_SLOTS; i++) {
+                    if (ponto_no_retangulo(mxReto, myReto,
                         slotsContraLanca[i].comecoX, slotsContraLanca[i].comecoY,
                         slotsContraLanca[i].fimX, slotsContraLanca[i].fimY) &&
                         !slotsContraLanca[i].ocupado)
@@ -909,10 +934,35 @@ int main() {
 
                 float subidaCarga = quadroElevador * 12.5f;
 
-                desenhar_preso_na_grua(elevador, quadroElevador * 250, 0, 250, 250,
-                    slotsLanca[indiceSlotCarga].comecoX, slotsLanca[indiceSlotCarga].comecoY, 625, 625, anguloGrua);
-                desenhar_preso_na_grua(carga[indiceSpriteCarga].sprite, 0, 0, 250, 250,
-                    slotsCarga[indiceSlotCarga].comecoX, slotsCarga[indiceSlotCarga].comecoY - subidaCarga, 625, 625, anguloGrua);
+                // Elevador e carga ficam pendurados no cabo, então continuam sempre na vertical.
+                // Só o ponto onde o cabo prende na lança gira junto com a grua.
+                float elevadorX = slotsLanca[indiceSlotCarga].comecoX;
+                float elevadorY = slotsLanca[indiceSlotCarga].comecoY;
+                float cargaX = slotsCarga[indiceSlotCarga].comecoX;
+                float cargaY = slotsCarga[indiceSlotCarga].comecoY - subidaCarga;
+
+                float caboX = elevadorX + 312.5f; // topo do cabo (meio do sprite de 625 px)
+                float caboY = elevadorY;
+                float caboGiradoX, caboGiradoY;
+                girar_ponto(caboX, caboY, anguloGrua, &caboGiradoX, &caboGiradoY);
+
+                float deslocX = caboGiradoX - caboX; // quanto o ponto do cabo andou
+                float deslocY = caboGiradoY - caboY;
+                elevadorX += deslocX;
+                elevadorY += deslocY;
+                cargaX += deslocX;
+                cargaY += deslocY;
+
+                // A carga não pode afundar no chão
+                float yChao = slotsCarga[indiceSlotCarga].comecoY;
+                if (cargaY > yChao) {
+                    float afundou = cargaY - yChao;
+                    cargaY -= afundou;
+                    elevadorY -= afundou; // a plataforma do elevador acompanha a carga
+                }
+
+                al_draw_scaled_bitmap(elevador, quadroElevador * 250, 0, 250, 250, elevadorX, elevadorY, 625, 625, 0);
+                al_draw_scaled_bitmap(carga[indiceSpriteCarga].sprite, 0, 0, 250, 250, cargaX, cargaY, 625, 625, 0);
 
                 // Pesos já encaixados na contralança
                 for (int i = 0; i < 5; i++) {

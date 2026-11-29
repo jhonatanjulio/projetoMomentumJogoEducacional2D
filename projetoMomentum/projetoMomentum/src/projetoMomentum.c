@@ -3,6 +3,8 @@
 #include <string.h>
 #include <stdbool.h>
 #include <math.h>
+#include <stdlib.h>
+#include <time.h>
 #include <allegro5/allegro.h>
 #include <allegro5/allegro_image.h>
 #include <allegro5/allegro_primitives.h>
@@ -95,6 +97,13 @@ int contadorTicksParado = 0;     // conta os ticks com a carga parada lá em cim
 int contadorTicksQueda = 0;      // conta os ticks após a grua cair para reiniciar a fase
 int contadorTicksAmeaca = 0;     // conta os ticks da montagem (usado no balanço da grua)
 float fatorTesteAmeaca = 1.0f;   // 1 = normal; a tecla D de debug troca para 5 (exagera a inclinação)
+
+// Verificação depois do Confirmar (tremor ou equilíbrio)
+#define TICKS_TREMOR 90               // 1,5 s tremendo antes de cair
+float inclinacaoBase = 0.0f;          // inclinação "média" enquanto a grua treme
+float amplitudeTremor = 0.0f;         // força máxima do tremor (em graus)
+int direcaoQueda = 0;                 // +1 cai para a direita, -1 para a esquerda, 0 equilíbrio
+int contadorTicksVerificacao = 0;     // ticks desde o Confirmar
 
 double inicioFase = 0.0;         // momento em que a fase começou (al_get_time, em segundos)
 double tempoRestante = 0.0;      // segundos que faltam para o tempo acabar
@@ -351,6 +360,31 @@ void carregar_fase(int indice, Pesos pesos[], int totalPesos, Coordenadas slots[
         fases[faseAtual].tempoLimite);
 }
 
+// Começa a verificação depois do Confirmar (ou do tempo esgotado):
+// o elevador começa a subir e a grua treme ou se equilibra.
+// direcao: +1 = vai cair para a direita, -1 = para a esquerda, 0 = está em equilíbrio
+void iniciar_verificacao(int direcao) {
+    direcaoQueda = direcao;
+
+    // Quanto maior o erro (Sigma M) em relação ao torque da lança, mais forte o tremor
+    float erro = fabsf((float)ultimoSigmaM) / (float)ultimoTorqueDir; // 0.1 = errou 10%
+    if (erro > 1.0f) {
+        erro = 1.0f;
+    }
+    amplitudeTremor = 1.0f + 2.0f * erro; // de 1 grau (erro pequeno) até 3 graus (erro grande)
+
+    inclinacaoBase = anguloGrua; // começa da inclinação da ameaça
+    velocidadeAngularGrua = 0.0f;
+    contadorTicksVerificacao = 0;
+
+    quadroElevador = 0;
+    contadorTicksElevador = 0;
+    contadorTicksParado = 0;
+    contadorTicksQueda = 0;
+
+    estadoFase = FASE_VERIFICANDO;
+}
+
 // Ação unificada do botão Confirmar / Refazer (chamada pelo Mouse ou pela tecla Espaço)
 void acionar_confirmar_ou_reset(Pesos peso[], Coordenadas slotsContraLanca[], int* indice_arrastado) {
     if (estadoFase == FASE_MONTANDO && *indice_arrastado == -1 && cronometroAtivo) {
@@ -361,17 +395,12 @@ void acionar_confirmar_ou_reset(Pesos peso[], Coordenadas slotsContraLanca[], in
         equilibrio = calcular_torque(slotsContraLanca, TOTAL_SLOTS,
             fases[faseAtual].valorCarga, fases[faseAtual].distanciaCarga);
 
-        if (equilibrio == 1) {
-            anguloAlvo = -ANGULO_QUEDA; // tomba para a esquerda
-            estadoFase = FASE_TOMBANDO;
-            contadorTicksQueda = 0;
-        }
-        else if (equilibrio == -1) {
-            anguloAlvo = ANGULO_QUEDA;  // tomba para a direita
-            estadoFase = FASE_TOMBANDO;
-            contadorTicksQueda = 0;
-        }
-        else {
+        // equilibrio: 1 = contralança mais pesada (cai para a esquerda, direção -1)
+        //            -1 = lança mais pesada (cai para a direita, direção +1)
+        //             0 = equilíbrio (direção 0)
+        iniciar_verificacao(-equilibrio);
+
+        if (equilibrio == 0) {
             // Equilíbrio perfeito: calcula pontuação (RF09, RN02, RN03)
             double dtCalculo = (tempoGasto < 1.0) ? 1.0 : tempoGasto;
             pontuacaoFase = 1000.0 * (1.0 / dtCalculo);
@@ -381,12 +410,6 @@ void acionar_confirmar_ou_reset(Pesos peso[], Coordenadas slotsContraLanca[], in
                 recorde = pontuacaoTotal;
                 salvar_recorde("recorde.txt", recorde);
             }
-
-            anguloAlvo = 0.0f;
-            estadoFase = FASE_EQUILIBRANDO; // sobe a carga
-            quadroElevador = 0;
-            contadorTicksElevador = 0;
-            contadorTicksParado = 0;
         }
     }
     else if (estadoFase == FASE_TOMBANDO) {
@@ -571,6 +594,8 @@ int main() {
     bool redesenhar = true;
     int indice_arrastado = -1;
 
+    srand((unsigned int)time(NULL)); // sorteio diferente a cada vez que o jogo abre (tremor)
+
     al_start_timer(timer);
 
     while (rodando) {
@@ -640,6 +665,36 @@ int main() {
                     contadorTicksAmeaca++;
                     anguloGrua = fatorTesteAmeaca * (1.5f + 0.5f * sinf(contadorTicksAmeaca * 0.05f));
                 }
+                // Verificação com Sigma M = 0: uma "mola" puxa a grua de volta para 0 grau
+                else if (estadoFase == FASE_VERIFICANDO && direcaoQueda == 0) {
+                    contadorTicksVerificacao++;
+                    velocidadeAngularGrua += -anguloGrua * 0.02f; // força que puxa a grua para 0 grau
+                    velocidadeAngularGrua *= 0.96f;               // atrito: cada balanço é menor
+                    anguloGrua += velocidadeAngularGrua;
+
+                    if (fabsf(anguloGrua) < 0.05f && fabsf(velocidadeAngularGrua) < 0.01f) {
+                        anguloGrua = 0.0f; // parou: equilibrada!
+                        anguloAlvo = 0.0f;
+                        velocidadeAngularGrua = 0.0f;
+                        estadoFase = FASE_EQUILIBRANDO;
+                    }
+                }
+                // Verificação com Sigma M != 0: treme cada vez mais forte e vai cedendo para o lado pesado
+                else if (estadoFase == FASE_VERIFICANDO) {
+                    contadorTicksVerificacao++;
+                    inclinacaoBase += direcaoQueda * 0.03f; // vai cedendo aos poucos
+
+                    float progresso = contadorTicksVerificacao / (float)TICKS_TREMOR; // vai de 0 até 1
+                    float sorteio = (rand() % 201 - 100) / 100.0f;                    // número entre -1 e 1
+                    anguloGrua = inclinacaoBase + sorteio * amplitudeTremor * progresso;
+
+                    if (contadorTicksVerificacao >= TICKS_TREMOR) {
+                        anguloGrua = inclinacaoBase;
+                        anguloAlvo = direcaoQueda * ANGULO_QUEDA;
+                        velocidadeAngularGrua = 0.0f;
+                        estadoFase = FASE_TOMBANDO; // começa a queda
+                    }
+                }
                 // Atualização da física de rotação da grua
                 else if (anguloGrua < anguloAlvo) {
                     velocidadeAngularGrua += aceleracaoGrua;
@@ -679,9 +734,13 @@ int main() {
                         equilibrio = calcular_torque(slotsContraLanca, TOTAL_SLOTS,
                             fases[faseAtual].valorCarga, fases[faseAtual].distanciaCarga);
 
-                        anguloAlvo = (equilibrio == 1) ? -ANGULO_QUEDA : ANGULO_QUEDA;
-                        estadoFase = FASE_TOMBANDO;
-                        contadorTicksQueda = 0;
+                        // Tempo esgotado: a grua sempre cai (para a direita se estiver em equilíbrio)
+                        if (equilibrio == 1) {
+                            iniciar_verificacao(-1);
+                        }
+                        else {
+                            iniciar_verificacao(1);
+                        }
                     }
                 }
 
@@ -694,8 +753,8 @@ int main() {
                     }
                 }
 
-                // Animação de vitória: recolhe o cabo
-                if (estadoFase == FASE_EQUILIBRANDO) {
+                // Elevador recolhe o cabo (já começa a subir durante a verificação)
+                if (estadoFase == FASE_VERIFICANDO || estadoFase == FASE_EQUILIBRANDO) {
                     if (quadroElevador < 14) {
                         contadorTicksElevador++;
                         if (contadorTicksElevador >= 8) {
@@ -703,7 +762,7 @@ int main() {
                             contadorTicksElevador = 0;
                         }
                     }
-                    else {
+                    else if (estadoFase == FASE_EQUILIBRANDO) {
                         contadorTicksParado++;
                         if (contadorTicksParado >= 60) {
                             estadoFase = FASE_RESULTADO_VITORIA;

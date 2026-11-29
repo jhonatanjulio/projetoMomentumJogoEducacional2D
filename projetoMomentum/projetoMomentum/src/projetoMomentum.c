@@ -32,9 +32,6 @@ typedef enum TelaJogo {
 #define ELEVADOR_TOPO_X 121.5f
 #define ELEVADOR_TOPO_Y 11.0f
 
-// 1 = liga a tecla D para testar a inclinação da grua (0°, +10°, -10°)
-#define DEBUG_ANIMACAO 1
-
 // Estados de uma rodada (fase) dentro da TELA_JOGO
 typedef enum EstadoFase {
     FASE_MONTANDO,          // jogador arrastando os pesos para a contralança
@@ -48,7 +45,7 @@ typedef enum EstadoFase {
 typedef struct Fases {
     int dificuldade;                      // de 1 a 3 (facil, medio, dificil)
     int valorCarga;                       // peso da carga na lança
-    int distanciaCarga;                   // de 1 a 10 a partir do mastro
+    int distanciaCarga;                   // de 1 a 13 a partir do mastro
     int pesosInventario[5];               // valores dos blocos disponíveis nesta fase
     int qtdPesosInventario;               // quantos valores do vetor acima são usados
     float tempoLimite;                    // em segundos
@@ -94,7 +91,6 @@ int quadroElevador = 0;          // quadro atual do spritesheet do elevador (0 a
 int contadorTicksElevador = 0;   // conta os ticks até trocar de quadro
 int contadorTicksParado = 0;     // conta os ticks com a carga parada lá em cima
 int contadorTicksAmeaca = 0;     // conta os ticks da montagem (usado no balanço da grua)
-float fatorTesteAmeaca = 1.0f;   // 1 = normal; a tecla D de debug troca para 5 (exagera a inclinação)
 
 // Verificação depois do Confirmar (tremor ou equilíbrio)
 #define TICKS_TREMOR 90               // 1,5 s tremendo antes de cair
@@ -226,7 +222,7 @@ bool validar_fases(Pesos cargas[], int totalCargas) {
 
     for (int i = 0; i < 5; i++) {
         if (fases[i].distanciaCarga < 1 || fases[i].distanciaCarga > 13) {
-            printf("Fase %d: distancia da carga (%d) fora de 1 a 10.\n", i + 1, fases[i].distanciaCarga);
+            printf("Fase %d: distancia da carga (%d) fora de 1 a 13.\n", i + 1, fases[i].distanciaCarga);
             tudoCerto = false;
         }
         if (buscar_indice_carga(cargas, totalCargas, fases[i].valorCarga) == -1) {
@@ -639,18 +635,6 @@ int main() {
                 if (evento.keyboard.keycode == ALLEGRO_KEY_SPACE) {
                     acionar_confirmar_ou_reset(peso, slotsContraLanca, &indice_arrastado);
                 }
-
-#if DEBUG_ANIMACAO
-                // Teste: D exagera a ameaça 5 vezes (5 a 10 graus) para conferir o encaixe dos pesos
-                if (evento.keyboard.keycode == ALLEGRO_KEY_D) {
-                    if (fatorTesteAmeaca == 1.0f) {
-                        fatorTesteAmeaca = 5.0f;
-                    }
-                    else {
-                        fatorTesteAmeaca = 1.0f;
-                    }
-                }
-#endif
             }
         }
         else if (evento.type == ALLEGRO_EVENT_TIMER) {
@@ -659,7 +643,7 @@ int main() {
                 // tombar para o lado da lança (direita), balançando entre 1 e 2 graus
                 if (estadoFase == FASE_MONTANDO) {
                     contadorTicksAmeaca++;
-                    anguloGrua = fatorTesteAmeaca * (1.5f + 0.5f * sinf(contadorTicksAmeaca * 0.05f));
+                    anguloGrua = 1.5f + 0.5f * sinf(contadorTicksAmeaca * 0.05f);
                 }
                 // Verificação com Sigma M = 0: uma "mola" puxa a grua de volta para 0 grau
                 else if (estadoFase == FASE_VERIFICANDO && direcaoQueda == 0) {
@@ -1094,7 +1078,7 @@ int main() {
                 desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), 1510, 610, 2.2f, ALLEGRO_ALIGN_LEFT, "FORMULA: M = F x d");
                 desenhar_texto_escalado(fonte, al_map_rgb(180, 220, 250), 1510, 635, 1.1f, ALLEGRO_ALIGN_LEFT, "Equilibrio: Torque Esq = Torque Dir");
                 desenhar_texto_escalado(fonte, al_map_rgb(180, 220, 250), 1510, 655, 1.1f, ALLEGRO_ALIGN_LEFT, "Equilibrio: Sigma M = 0");
-                desenhar_texto_escalado(fonte, al_map_rgb(180, 220, 250), 50, 195, 2.0f, ALLEGRO_ALIGN_LEFT, "Arraste os contrapesos para as posicoes 1 a 10 da contralanca e confirme!");
+                desenhar_texto_escalado(fonte, al_map_rgb(180, 220, 250), 50, 195, 2.0f, ALLEGRO_ALIGN_LEFT, "Arraste os contrapesos para as posicoes 1 a 13 da contralanca e confirme!");
 
                 float proporcaoTempo = (float)(tempoRestante / fases[faseAtual].tempoLimite);
                 ALLEGRO_COLOR corBarra = al_map_rgb(60, 180, 75);

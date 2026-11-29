@@ -1,0 +1,4 @@
+// Recursos do executável: ícone do jogo (aparece no .exe, nos atalhos e no Explorer)
+#include "resource.h"
+
+IDI_ICON1 ICON "icone.ico"

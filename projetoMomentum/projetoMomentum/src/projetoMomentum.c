@@ -787,6 +787,8 @@ int main() {
     al_toggle_display_flag(display, ALLEGRO_FULLSCREEN_WINDOW, true);
     estaTelaCheia = true;
 
+    al_set_window_title(display, "Equilíbrio: Torque Challenge");
+
     // Ícone na janela e na barra de tarefas (o ícone do .exe vem do recursos.rc)
     ALLEGRO_BITMAP* icone = al_load_bitmap("assets/icone.png");
     if (icone != NULL) {

@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
+#include <math.h>
 #include <allegro5/allegro.h>
 #include <allegro5/allegro_image.h>
 #include <allegro5/allegro_primitives.h>
@@ -16,6 +17,13 @@ typedef enum TelaJogo {
 } TelaJogo;
 
 #define TOTAL_SLOTS 13 // posições da contralança (distância 1 a 13 a partir do mastro)
+
+// Ponto da tela onde fica a base do mastro: a grua gira em volta dele
+#define PIVO_GRUA_X 900.0f
+#define PIVO_GRUA_Y 912.5f
+
+// 1 = liga a tecla D para testar a inclinação da grua (0°, +10°, -10°)
+#define DEBUG_ANIMACAO 1
 
 // Estados de uma rodada (fase) dentro da TELA_JOGO
 typedef enum EstadoFase {
@@ -109,6 +117,35 @@ int faseAtual = 0; // índice da fase em jogo (0 = primeira fase)
 // Função auxiliar para verificar clique do mouse dentro de um retângulo
 bool ponto_no_retangulo(float px, float py, float x1, float y1, float x2, float y2) {
     return (px >= x1 && px <= x2 && py >= y1 && py <= y2);
+}
+
+// Gira o ponto (x, y) em volta da base da grua.
+// O resultado volta pelos ponteiros xGirado e yGirado.
+void girar_ponto(float x, float y, float anguloGraus, float* xGirado, float* yGirado) {
+    float rad = anguloGraus * ALLEGRO_PI / 180.0f;
+    float dx = x - PIVO_GRUA_X; // distância até a base
+    float dy = y - PIVO_GRUA_Y;
+
+    *xGirado = PIVO_GRUA_X + dx * cosf(rad) - dy * sinf(rad);
+    *yGirado = PIVO_GRUA_Y + dx * sinf(rad) + dy * cosf(rad);
+}
+
+// Desenha um pedaço de sprite preso na grua (mesmos parâmetros do al_draw_scaled_bitmap).
+// Calcula para onde o centro do objeto vai quando a grua gira e desenha
+// o objeto inclinado no mesmo ângulo da grua.
+void desenhar_preso_na_grua(ALLEGRO_BITMAP* sprite, float origemX, float origemY, float origemW, float origemH,
+    float x, float y, float w, float h, float anguloGraus) {
+    float centroX = x + w / 2.0f;
+    float centroY = y + h / 2.0f;
+    float novoX, novoY;
+    girar_ponto(centroX, centroY, anguloGraus, &novoX, &novoY);
+
+    al_draw_tinted_scaled_rotated_bitmap_region(sprite, origemX, origemY, origemW, origemH,
+        al_map_rgb(255, 255, 255),          // sem mudar a cor
+        origemW / 2.0f, origemH / 2.0f,     // gira em volta do centro do sprite
+        novoX, novoY,                       // nova posição do centro na tela
+        w / origemW, h / origemH,           // escala
+        anguloGraus * ALLEGRO_PI / 180.0f, 0);
 }
 
 // Desenha texto escalado usando a fonte nativa do Allegro sem precisar de arquivo .ttf externo
@@ -570,6 +607,22 @@ int main() {
                 if (evento.keyboard.keycode == ALLEGRO_KEY_SPACE) {
                     acionar_confirmar_ou_reset(peso, slotsContraLanca, &indice_arrastado);
                 }
+
+#if DEBUG_ANIMACAO
+                // Teste: D alterna a inclinação da grua entre 0, +10 e -10 graus
+                if (evento.keyboard.keycode == ALLEGRO_KEY_D && estadoFase == FASE_MONTANDO) {
+                    if (anguloGrua == 0.0f) {
+                        anguloGrua = 10.0f;
+                    }
+                    else if (anguloGrua == 10.0f) {
+                        anguloGrua = -10.0f;
+                    }
+                    else {
+                        anguloGrua = 0.0f;
+                    }
+                    anguloAlvo = anguloGrua; // a física não puxa a grua de volta
+                }
+#endif
             }
         }
         else if (evento.type == ALLEGRO_EVENT_TIMER) {
@@ -848,42 +901,59 @@ int main() {
             }
             else if (telaAtual == TELA_JOGO) {
                 al_draw_bitmap(cenario, 0, 0, 0);
-                al_draw_scaled_rotated_bitmap(grua, 260, 345, 250 + 650, 50 + 862.5f, 2.5f, 2.5f, anguloGrua * ALLEGRO_PI / 180.0f, 0);
+                // ---------- Grua e tudo o que está preso nela (gira em volta da base) ----------
+                al_draw_scaled_rotated_bitmap(grua, 260, 345, PIVO_GRUA_X, PIVO_GRUA_Y, 2.5f, 2.5f, anguloGrua * ALLEGRO_PI / 180.0f, 0);
 
-                if (anguloGrua == 0.0f) {
-                    int indiceSlotCarga = fases[faseAtual].distanciaCarga - 1;
-                    int indiceSpriteCarga = buscar_indice_carga(carga, 4, fases[faseAtual].valorCarga);
+                int indiceSlotCarga = fases[faseAtual].distanciaCarga - 1;
+                int indiceSpriteCarga = buscar_indice_carga(carga, 4, fases[faseAtual].valorCarga);
 
-                    float subidaCarga = quadroElevador * 12.5f;
+                float subidaCarga = quadroElevador * 12.5f;
 
-                    al_draw_scaled_bitmap(elevador, quadroElevador * 250, 0, 250, 250, slotsLanca[indiceSlotCarga].comecoX, slotsLanca[indiceSlotCarga].comecoY, 625, 625, 0);
-                    al_draw_scaled_bitmap(carga[indiceSpriteCarga].sprite, 0, 0, 250, 250, slotsCarga[indiceSlotCarga].comecoX, slotsCarga[indiceSlotCarga].comecoY - subidaCarga, 625, 625, 0);
+                desenhar_preso_na_grua(elevador, quadroElevador * 250, 0, 250, 250,
+                    slotsLanca[indiceSlotCarga].comecoX, slotsLanca[indiceSlotCarga].comecoY, 625, 625, anguloGrua);
+                desenhar_preso_na_grua(carga[indiceSpriteCarga].sprite, 0, 0, 250, 250,
+                    slotsCarga[indiceSlotCarga].comecoX, slotsCarga[indiceSlotCarga].comecoY - subidaCarga, 625, 625, anguloGrua);
 
-                    for (int i = 0; i < 5; i++) {
-                        if (!peso[i].disponivel) {
-                            continue;
-                        }
+                // Pesos já encaixados na contralança
+                for (int i = 0; i < 5; i++) {
+                    if (peso[i].disponivel && peso[i].slotAtual != -1) {
+                        desenhar_preso_na_grua(peso[i].sprite, peso[i].origemX, peso[i].origemY,
+                            peso[i].origemW, peso[i].origemH,
+                            peso[i].destinoX, peso[i].destinoY,
+                            peso[i].destinoW, peso[i].destinoH, anguloGrua);
+                    }
+                }
 
+                // Contorno e número de cada slot: os 4 cantos giram junto com a grua
+                for (int i = 0; i < TOTAL_SLOTS; i++) {
+                    float x1, y1, x2, y2, x3, y3, x4, y4;
+                    girar_ponto(slotsContraLanca[i].comecoX, slotsContraLanca[i].comecoY, anguloGrua, &x1, &y1); // canto sup. esquerdo
+                    girar_ponto(slotsContraLanca[i].fimX,    slotsContraLanca[i].comecoY, anguloGrua, &x2, &y2); // canto sup. direito
+                    girar_ponto(slotsContraLanca[i].fimX,    slotsContraLanca[i].fimY,    anguloGrua, &x3, &y3); // canto inf. direito
+                    girar_ponto(slotsContraLanca[i].comecoX, slotsContraLanca[i].fimY,    anguloGrua, &x4, &y4); // canto inf. esquerdo
+
+                    ALLEGRO_COLOR corSlot = al_map_rgb(30, 30, 30);
+                    al_draw_line(x1, y1, x2, y2, corSlot, 2);
+                    al_draw_line(x2, y2, x3, y3, corSlot, 2);
+                    al_draw_line(x3, y3, x4, y4, corSlot, 2);
+                    al_draw_line(x4, y4, x1, y1, corSlot, 2);
+
+                    int distSlot = TOTAL_SLOTS - i;
+                    char txtDist[8];
+                    snprintf(txtDist, sizeof(txtDist), "%d", distSlot);
+                    float centroSlotX = (slotsContraLanca[i].comecoX + slotsContraLanca[i].fimX) / 2.0f;
+                    float numeroX, numeroY;
+                    girar_ponto(centroSlotX, slotsContraLanca[i].comecoY - 20, anguloGrua, &numeroX, &numeroY);
+                    desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), numeroX, numeroY, 1.8f, ALLEGRO_ALIGN_CENTRE, txtDist);
+                }
+
+                // ---------- Pesos fora da grua (no inventário ou sendo arrastados): não giram ----------
+                for (int i = 0; i < 5; i++) {
+                    if (peso[i].disponivel && peso[i].slotAtual == -1) {
                         al_draw_scaled_bitmap(peso[i].sprite, peso[i].origemX, peso[i].origemY,
                             peso[i].origemW, peso[i].origemH,
                             peso[i].destinoX, peso[i].destinoY,
                             peso[i].destinoW, peso[i].destinoH, 0);
-
-                        /*char txtPeso[16];
-                        snprintf(txtPeso, sizeof(txtPeso), "F=%d", peso[i].carga);
-                        desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 100),
-                            peso[i].destinoX + 40, peso[i].destinoY + 84, 2.0f, ALLEGRO_ALIGN_CENTRE, txtPeso);*/
-                    }
-
-                    for (int i = 0; i < 13; i++) {
-                        al_draw_rectangle(slotsContraLanca[i].comecoX, slotsContraLanca[i].comecoY,
-                            slotsContraLanca[i].fimX, slotsContraLanca[i].fimY, al_map_rgb(30, 30, 30), 2);
-
-                        int distSlot = 13 - i;
-                        char txtDist[8];
-                        snprintf(txtDist, sizeof(txtDist), "%d", distSlot);
-                        float centroSlotX = (slotsContraLanca[i].comecoX + slotsContraLanca[i].fimX) / 2.0f;
-                        desenhar_texto_escalado(fonte, al_map_rgb(255, 255, 255), centroSlotX, slotsContraLanca[i].comecoY - 20, 1.8f, ALLEGRO_ALIGN_CENTRE, txtDist);
                     }
                 }
 
